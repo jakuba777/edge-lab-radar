@@ -69,6 +69,15 @@ def parse(kind,raw,day):
     if kind=="html": return html_sample(raw,day)
     if kind=="history": return history(raw,day)
     data=json.loads(raw)
+    if kind=="espn":
+        events=data.get("events")
+        if not isinstance(events,list): raise ValueError("wrong ESPN schema")
+        rows=[]
+        for event in events:
+            stamp=dt.datetime.fromisoformat(event["date"].replace("Z","+00:00"))
+            if stamp.tzinfo is None or stamp.astimezone(ZoneInfo("Europe/Warsaw")).date().isoformat()!=day: continue
+            rows.append({k:event.get(k) for k in ("id","date","name","status")})
+        return {"n":len(rows),"events":rows[:100],"limitation":"Premier League only, no complete global coverage."}
     if kind=="sportsdb":
         events=data.get("events") or []
         if not isinstance(events,list): raise ValueError("wrong events schema")
@@ -111,7 +120,19 @@ def collect(day,fetch=download):
             return dict(record,status="unavailable",error_type=type(exc).__name__)
     sources=specs(day)
     with ThreadPoolExecutor(max_workers=4) as pool:
-        return dict(zip(sources,pool.map(one,sources.values())))
+        result=dict(zip(sources,pool.map(one,sources.values())))
+    y=int(day[:4]); season=y if int(day[5:7])>=7 else y-1
+    prev=f"{(season-1)%100:02d}{season%100:02d}"
+    fallbacks={
+        "quant":("Football-Data.co.uk (previous season)","history",f"https://www.football-data.co.uk/mmz4281/{prev}/D1.csv"),
+        "risk_manager":("ESPN","espn",f"https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard?dates={day.replace('-','')}")
+    }
+    for role, spec in fallbacks.items():
+        if result[role]["status"]=="unavailable":
+            previous=result[role]
+            result[role]=one(spec)
+            result[role]["fallback_from"]={k:v for k,v in previous.items() if k!="data"}
+    return result
 
 def self_test():
     assert len({v[0] for v in specs("2026-12-12").values()})==8
@@ -120,6 +141,9 @@ def self_test():
     def fail(url): raise OSError("test")
     assert all(r["status"]=="unavailable" for r in collect("2026-12-12",fail).values())
     assert html_sample(b"<script>hidden</script><p>visible</p>","2026-12-12")["text_excerpt"]=="visible"
+    espn=b'{"events":[{"id":"a","date":"2026-12-12T12:00:00Z","name":"A - B"},{"id":"b","date":"2026-12-12T23:30:00Z","name":"C - D"}]}'
+    assert parse("espn",espn,"2026-12-12")["n"]==1
+    assert collect("2026-12-12",fail)["quant"]["fallback_from"]["status"]=="unavailable"
     print("Source adapter mock tests passed")
 
 def probe():
