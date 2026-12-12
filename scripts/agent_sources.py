@@ -4,7 +4,8 @@ import datetime as dt
 import hashlib
 import io
 import json
-import re
+import pathlib
+from zoneinfo import ZoneInfo
 import urllib.request
 from html.parser import HTMLParser
 from urllib.parse import urlparse
@@ -120,3 +121,28 @@ def self_test():
     assert all(r["status"]=="unavailable" for r in collect("2026-12-12",fail).values())
     assert html_sample(b"<script>hidden</script><p>visible</p>","2026-12-12")["text_excerpt"]=="visible"
     print("Source adapter mock tests passed")
+
+def probe():
+    now=dt.datetime.now(dt.timezone.utc)
+    day=now.astimezone(ZoneInfo("Europe/Warsaw")).date().isoformat()
+    sources=collect(day)
+    manifest={}
+    for role,record in sources.items():
+        data=record.get("data",{})
+        entry={k:v for k,v in record.items() if k!="data"}
+        entry["record_count"]=data.get("n")
+        entry["limitations"]=data.get("limitation")
+        entry["date_iso_in_text"]=data.get("date_iso_in_text")
+        manifest[role]=entry
+        print(role,entry["provider"],entry["status"],"records=",entry["record_count"],"error=",entry.get("error_type","-"))
+    retrieved=sum(r["status"]!="unavailable" for r in manifest.values())
+    output={"generated_utc":now.isoformat(),"date_warsaw":day,"mode":"source_probe_no_ai",
+            "status":"diagnostic_only","retrieved":retrieved,"total":len(manifest),"sources":manifest,
+            "notice":"Retrieval is not verification. No current market completeness or independent settlement is established."}
+    out=pathlib.Path("proof/agent-source-probe.json")
+    out.parent.mkdir(parents=True,exist_ok=True)
+    out.write_text(json.dumps(output,ensure_ascii=False,indent=2),encoding="utf-8")
+    print("SOURCE PROBE:",retrieved,"/",len(manifest),"retrieved; no AI calls.")
+
+if __name__=="__main__":
+    probe()
